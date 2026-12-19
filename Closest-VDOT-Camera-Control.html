@@ -15,6 +15,7 @@ h2{margin:18px 0 8px;font:800 14px 'Poppins',sans-serif;letter-spacing:1.5px;col
 .w small{display:block;color:#aebcd8;font-weight:500;font-size:15px}
 .w.sel{border-color:#58aaff;background:#1d3764}
 .row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0}
+.row select{padding:6px 8px;border-radius:8px;border:2px solid #3a4a68;background:#16233d;color:#fff;font:inherit;max-width:230px}
 .row input[type=number]{width:90px;padding:6px 8px;border-radius:8px;border:2px solid #3a4a68;background:#16233d;color:#fff;font:inherit}
 .row input[type=checkbox]{width:22px;height:22px}
 #url{width:100%;height:120px;padding:10px;border-radius:10px;border:2px solid #3a4a68;background:#08101e;color:#cfe0ff;font:500 14px Consolas,monospace;resize:vertical}
@@ -33,6 +34,12 @@ iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
   <h2>WARNING</h2>
   <div id="wlist"></div>
 
+  <h2>COVERAGE</h2>
+  <div class="row"><span>Virginia</span><select id="region"><option value="hr">Hampton Roads</option><option value="va">All of Virginia</option></select></div>
+  <div class="row"><span>Include North Carolina</span><input type="checkbox" id="ncon"></div>
+  <div class="row" id="ncrow" style="display:none"><span>NC area</span><select id="nc"><option value="ne">NE NC (Hampton Roads DMA)</option><option value="obx">Outer Banks</option><option value="nc">All of North Carolina</option></select></div>
+  <div id="nckeybox" style="display:none"><div class="row"><span>DriveNC developer key</span></div><input id="nckey" placeholder="paste your key" style="width:100%;padding:8px;border-radius:8px;border:2px solid #3a4a68;background:#16233d;color:#fff;font:500 14px Consolas,monospace"><div class="note">NC cameras come from NCDOT's DriveNC feed, which needs a free developer key. The key goes into the URL below, so don't post that URL publicly.</div></div>
+
   <h2>OPTIONS</h2>
   <div class="row"><span>Seconds per camera</span><input type="number" id="secs" min="5" value="15"></div>
   <div class="row"><span>Cameras per warning</span><input type="number" id="cams" min="1" max="6" value="2"></div>
@@ -50,18 +57,25 @@ iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 </aside>
 <main><div id="frameWrap"><iframe id="pv"></iframe></div></main>
 <script>
-const HR_FIPS=new Set(['51550','51620','51650','51700','51710','51735','51740','51800','51810','51830','51073','51093','51095','51115','51181','51199','51175','37053','37029','37139','37143','37041','37073','37091','37015','37131','37055','37177','37187','37095']);
+const HR_VA=new Set(['51550','51620','51650','51700','51710','51735','51740','51800','51810','51830','51073','51093','51095','51115','51181','51199','51175']);
+const NE_NC=new Set(['37053','37029','37139','37143','37041','37073','37091','37015','37131','37055','37177','37187','37095']);
+const OBX_NC=new Set(['37053','37055','37095','37031']);
 const $=id=>document.getElementById(id);
 let warning='',alerts=[];
 $('base').value=new URL('Closest-VDOT-Camera-OBS-Layer.html',location.href).href;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function fmt(d){return new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'numeric',minute:'2-digit'}).format(d)}
+const ncScope=()=>$('ncon').checked?$('nc').value:'off';
+const inScope=f=>f.startsWith('51')?($('region').value==='va'||HR_VA.has(f)):f.startsWith('37')?(ncScope()==='nc'||(ncScope()==='ne'&&NE_NC.has(f))||(ncScope()==='obx'&&OBX_NC.has(f))):false;
+const defMax=()=>($('region').value==='hr'&&ncScope()==='off')?15:25;
 function url(){
   const p=new URLSearchParams();
   if(warning&&!$('test').checked)p.set('warning',warning);
   if(+$('secs').value!==15)p.set('secs',$('secs').value);
   if(+$('cams').value!==2)p.set('cams',$('cams').value);
-  if(+$('maxmi').value!==15)p.set('maxmi',$('maxmi').value);
+  if($('region').value==='va')p.set('region','va');
+  if(ncScope()!=='off'){p.set('nc',ncScope());if($('nckey').value.trim())p.set('nckey',$('nckey').value.trim())}
+  if(+$('maxmi').value!==defMax())p.set('maxmi',$('maxmi').value);
   if(!$('radar').checked)p.set('radar','0');
   if($('test').checked)p.set('test','1');
   const q=p.toString();return $('base').value+(q?'?'+q:'');
@@ -73,13 +87,15 @@ function drawList(){
   $('wlist').innerHTML=`<button class="w${warning?'':' sel'}" data-id="">Auto — rotate through all warnings</button>`+(items||'<div class="note">No active Hampton Roads warnings right now. Use Test mode to preview.</div>');
 }
 $('wlist').addEventListener('click',e=>{const b=e.target.closest('.w');if(!b)return;warning=b.dataset.id;drawList();update()});
+function cov(){$('ncrow').style.display=$('nckeybox').style.display=$('ncon').checked?'':'none';$('maxmi').value=defMax();load()}
+['region','ncon','nc'].forEach(i=>$(i).addEventListener('change',cov));
 document.querySelectorAll('aside input').forEach(i=>i.addEventListener('input',update));
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('url').value)}catch(e){$('url').select();document.execCommand('copy')}$('copy').textContent='COPIED';setTimeout(()=>$('copy').textContent='COPY URL',1500)};
 async function load(){
   try{
-    const r=await fetch('https://api.weather.gov/alerts/active?status=actual&message_type=alert,update&event=Tornado%20Warning,Severe%20Thunderstorm%20Warning&area=VA,NC',{headers:{Accept:'application/geo+json'}});
+    const r=await fetch('https://api.weather.gov/alerts/active?status=actual&message_type=alert,update&event=Tornado%20Warning,Severe%20Thunderstorm%20Warning&area='+(ncScope()==='off'?'VA':'VA,NC'),{headers:{Accept:'application/geo+json'}});
     const j=await r.json();const now=Date.now();
-    alerts=(j.features||[]).map(f=>f.properties).filter(p=>(p.geocode&&p.geocode.SAME||[]).some(x=>HR_FIPS.has(String(x).slice(-5)))&&(!p.ends&&!p.expires||new Date(p.ends||p.expires)>now))
+    alerts=(j.features||[]).map(f=>f.properties).filter(p=>(p.geocode&&p.geocode.SAME||[]).some(x=>inScope(String(x).slice(-5)))&&(!p.ends&&!p.expires||new Date(p.ends||p.expires)>now))
       .map(p=>({id:p.id,event:p.event,ends:p.ends||p.expires,areas:(p.areaDesc||'').split(/;\s*/).map(x=>x.replace(/,\s*[A-Z]{2}$/,'')).join(', ')}));
     if(warning&&!alerts.some(a=>a.id===warning))warning='';
   }catch(e){}
