@@ -66,7 +66,7 @@ const CFG={region:RG,nc:NCS,nckey:Q.get('nckey')||'',secs:Math.max(5,+Q.get('sec
   warning:Q.get('warning')||'',only:(Q.get('only')||'').toLowerCase().trim(),demo:Q.get('test')==='1'||Q.get('demo')==='1',refreshSecs:60,events:['Tornado Warning','Severe Thunderstorm Warning']};
 /* Hampton Roads + NE NC localities (FIPS) — same list as the Warning Scroll layer */
 const HR_VA=new Set(['51550','51620','51650','51700','51710','51735','51740','51800','51810','51830','51073','51093','51095','51115','51181','51199','51175']);
-const NE_NC=new Set(['37053','37029','37139','37143','37041','37073','37091','37015','37131','37055','37177','37187','37095']); /* Hampton Roads DMA counties in NC */
+const NE_NC=new Set(['37053','37029','37139','37143','37041','37073','37091','37015','37131','37055']);  /* NE NC: Tyrrell, Washington and Hyde removed */
 const OBX_NC=new Set(['37053','37055','37095','37031']);  /* Currituck, Dare, Hyde, Carteret */
 const inScope=f=>f.startsWith('51')?(CFG.region==='va'||HR_VA.has(f)):f.startsWith('37')?(CFG.nc==='nc'||(CFG.nc==='ne'&&NE_NC.has(f))||(CFG.nc==='obx'&&OBX_NC.has(f))):false;
 const API='https://api.weather.gov';
