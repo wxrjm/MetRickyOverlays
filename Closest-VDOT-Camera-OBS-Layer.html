@@ -189,7 +189,7 @@ async function buildSlide(s,total,idx){
   const dtxt=cam.dist<0.05?'Inside warning area':cam.dist.toFixed(1)+' mi from warning';
   el.innerHTML=`
    <div class="title" style="color:${isTor?a.color:col}">${esc(a.event)}</div>
-   <img class="logo" src="${LOGO}" alt=""><div class="rule"></div>
+   <div class="logo" style="background:url(${LOGO}) right center/contain no-repeat"></div><div class="rule"></div>
    <div class="vid"><video playsinline muted></video><img class="still" alt="" style="display:none;position:absolute;inset:0;width:100%;height:100%;object-fit:cover"><div class="msg">Camera feed unavailable</div>
      <div class="live"><i></i>VDOT TRAFFIC CAMERA</div>
      <div class="cap"><b>${esc(cam.name)}</b><span>${esc(dtxt)}</span></div></div>
@@ -263,6 +263,40 @@ async function refresh(){
   SLIDES=next;
   if(changed&&(!running||!SLIDES.length)){idx=-1;tick()}
 }
+
+
+/* ============================ SNAPSHOT (asked for by the control page) ============================ */
+function loadH2C(){return window.html2canvas?Promise.resolve():new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js';s.onload=res;s.onerror=()=>rej(new Error('html2canvas failed to load'));document.head.appendChild(s)})}
+async function snapshot(){
+  if(!cur||!$stage.classList.contains('on'))throw new Error('Nothing on screen — no active warning to capture');
+  await loadH2C();
+  const sl=cur,keep=[$stage.style.transform,$stage.style.left,$stage.style.top];
+  $stage.style.transform='none';$stage.style.left='0px';$stage.style.top='0px';
+  try{
+    const vid=sl.querySelector('video'),box=sl.querySelector('.vid').getBoundingClientRect(),sr=$stage.getBoundingClientRect();
+    sl.querySelectorAll('.cap b').forEach(b=>{b.style.overflow='visible';b.style.textOverflow='clip'});
+    const cv=await html2canvas($stage,{width:1920,height:1080,scale:1,backgroundColor:null,useCORS:true,logging:false,ignoreElements:e=>e.tagName==='VIDEO'});
+    if(vid&&vid.videoWidth&&vid.style.display!=='none'){
+      const x=box.left-sr.left+4,y=box.top-sr.top+4,w=box.width-8,h=box.height-8,ctx=cv.getContext('2d');
+      const va=vid.videoWidth/vid.videoHeight,ba=w/h;let sx=0,sy=0,sw=vid.videoWidth,sh=vid.videoHeight;
+      if(va>ba){sw=sh*ba;sx=(vid.videoWidth-sw)/2}else{sh=sw/ba;sy=(vid.videoHeight-sh)/2}
+      ctx.save();ctx.beginPath();ctx.roundRect?ctx.roundRect(x,y,w,h,32):ctx.rect(x,y,w,h);ctx.clip();
+      ctx.drawImage(vid,sx,sy,sw,sh,x,y,w,h);ctx.restore();
+      /* redraw the caption + LIVE chip on top of the video frame */
+      const c2=await html2canvas(sl.querySelector('.vid'),{backgroundColor:null,scale:1,useCORS:true,logging:false,
+        ignoreElements:e=>e.tagName==='VIDEO'||e.classList.contains('msg')});
+      ctx.save();ctx.beginPath();ctx.roundRect?ctx.roundRect(x,y,w,h,32):ctx.rect(x,y,w,h);ctx.clip();
+      ctx.globalCompositeOperation='source-over';ctx.drawImage(c2,box.left-sr.left,box.top-sr.top);ctx.restore();
+    }
+    return cv.toDataURL('image/png');
+  }finally{sl.querySelectorAll('.cap b').forEach(b=>{b.style.overflow='';b.style.textOverflow=''});$stage.style.transform=keep[0];$stage.style.left=keep[1];$stage.style.top=keep[2]}
+}
+addEventListener('message',async e=>{
+  if(!e.data||e.data.type!=='cv-snapshot')return;
+  const s=SLIDES[idx]||{};
+  try{const dataUrl=await snapshot();e.source.postMessage({type:'cv-snapshot-result',dataUrl,event:s.alert&&s.alert.event,camera:s.cam&&s.cam.name},'*')}
+  catch(err){e.source.postMessage({type:'cv-snapshot-result',error:String(err.message||err)},'*')}
+});
 
 /* ============================ TEST DATA (?test=1) ============================ */
 function DEMO(){
