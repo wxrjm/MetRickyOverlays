@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Storm Path Impact</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{--bg:#0b121b;--card:#131d2a;--line:#233349;--txt:#e8eef6;--mut:#8fa3ba;--acc:#2f8cff}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font:14px/1.4 "Segoe UI",system-ui,sans-serif}
+  #app{display:flex;height:100%}
+  #ctl{width:310px;min-width:310px;background:var(--card);border-right:1px solid var(--line);padding:14px;overflow:auto}
+  #ctl h1{font-size:17px;margin:0 0 10px}
+  #ctl label{display:block;margin:10px 0 3px;color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+  #ctl select,#ctl input[type=text],#ctl input[type=number]{width:100%;background:#0b121b;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:7px}
+  .row{display:flex;gap:8px;align-items:center}
+  .chk{display:flex;align-items:center;gap:6px;margin:4px 0;color:var(--txt);font-size:13px;text-transform:none;letter-spacing:0}
+  .chk input{margin:0}
+  button{background:var(--acc);color:#fff;border:0;border-radius:6px;padding:8px 12px;font-weight:600;cursor:pointer;margin-top:10px;width:100%}
+  button.sec{background:#26364d}
+  #status{margin-top:10px;color:var(--mut);font-size:12px;min-height:34px}
+  #stage{flex:1;display:flex;align-items:center;justify-content:center;padding:12px;min-width:0}
+  canvas{max-width:100%;max-height:100%;aspect-ratio:16/9;background:#000;box-shadow:0 4px 30px #0008}
+  body.obs{background:transparent}
+  body.obs #ctl{display:none}
+  body.obs #stage{padding:0}
+  body.obs canvas{width:100vw;height:100vh;max-width:none;max-height:none;box-shadow:none;background:transparent}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="ctl">
+    <h1>Storm Path Impact</h1>
+    <label>Warning</label>
+    <select id="warnSel"></select>
+    <label>States (comma separated)</label>
+    <input type="text" id="states" value="VA">
+    <label>Warning types</label>
+    <div class="chk"><input type="checkbox" id="evTOR" checked><span>Tornado</span></div>
+    <div class="chk"><input type="checkbox" id="evSVR" checked><span>Severe Thunderstorm</span></div>
+    <div class="chk"><input type="checkbox" id="evFFW"><span>Flash Flood</span></div>
+    <label>View (tab)</label>
+    <select id="viewSel"></select>
+    <label>Show on graphic</label>
+    <div id="catChecks"></div>
+    <div class="chk"><input type="checkbox" id="showEta" checked><span>Show arrival times (ETA)</span></div>
+    <label>Max names per category</label>
+    <input type="number" id="maxPer" value="6" min="1" max="15">
+    <label>Title override</label>
+    <input type="text" id="titleOv" placeholder="Auto from warning">
+    <button id="refresh">Refresh warnings</button>
+    <button id="dl" class="sec">Download PNG</button>
+    <div id="status"></div>
+  </div>
+  <div id="stage"><canvas id="cv" width="1920" height="1080"></canvas></div>
+</div>
+
+<script>
+/* Storm Path Impact — places in the path of an NWS warning.
+   Data: NWS api.weather.gov (warning polygons) + OpenStreetMap via Overpass (places). Keyless Esri basemap.
+   OBS: add ?obs=1 (cycles warnings, transparent when none). Optional: &states=VA,NC &events=TOR,SVR,FFW &cycle=10 &max=6 &eta=0 (hide arrival times) &tabs=0 */
+const Q = new URLSearchParams(location.search);
+const OBS = Q.get('obs') === '1';
+if (OBS) document.body.classList.add('obs');
+
+const W = 1920, H = 1080, MAPW = 1240, PW = W - MAPW;
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+
+const CATS = [
+  {k:'mobile', icon:'🏠', label:'Mobile Home & RV Parks', color:'#ff6b6b', pri:1},
+  {k:'hood',   icon:'🏘️', label:'Neighborhoods',          color:'#ffd166', pri:2},
+  {k:'town',   icon:'🏙️', label:'Towns',                  color:'#8ecbff', pri:3},
+  {k:'care',   icon:'🏥', label:'Hospitals & Care',       color:'#ff8fd0', pri:4},
+  {k:'school', icon:'🏫', label:'Schools',                color:'#b69cff', pri:5},
+  {k:'shop',   icon:'🛍️', label:'Shopping',               color:'#5eead4', pri:6},
+  {k:'land',   icon:'📍', label:'Landmarks',              color:'#f4a261', pri:7},
+];
+const CAT = Object.fromEntries(CATS.map(c => [c.k, c]));
+const EV = {
+  'Tornado Warning':            {color:'#ff2b2b', key:'TOR', rank:0},
+  'Severe Thunderstorm Warning':{color:'#ffb000', key:'SVR', rank:1},
+  'Flash Flood Warning':        {color:'#27c46b', key:'FFW', rank:2},
+};
+
+let alerts = [], sel = null, places = {}, cache = {}, loadSeq = 0, cycleIdx = 0;
+const tileCache = {};
+
+/* ---------- controls ---------- */
+$('catChecks').innerHTML = CATS.map(c =>
+  `<div class="chk"><input type="checkbox" data-cat="${c.k}" checked><span>${c.icon} ${c.label}</span></div>`).join('');
+if (Q.get('states')) $('states').value = Q.get('states');
+if (Q.get('max')) $('maxPer').value = Q.get('max');
+if (Q.get('eta') === '0') $('showEta').checked = false;
+if (Q.get('events')) {
+  const e = Q.get('events').toUpperCase().split(',');
+  ['TOR','SVR','FFW'].forEach(k => $('ev'+k).checked = e.includes(k));
+}
+let tab = 'all', pillRects = [];
+$('viewSel').innerHTML = '<option value="all">All categories</option>' + CATS.map(c => `<option value="${c.k}">${c.icon} ${c.label} only</option>`).join('');
+$('viewSel').onchange = () => { tab = $('viewSel').value; draw(); };
+cv.addEventListener('click', e => {
+  const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height;
+  const h = pillRects.find(p => x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h);
+  if (h) { tab = h.k; draw(); }
+});
+const enabledCats = () => new Set([...document.querySelectorAll('[data-cat]')].filter(x => x.checked).map(x => x.dataset.cat));
+document.querySelectorAll('input,select').forEach(el => {
+  if (['states','evTOR','evSVR','evFFW','viewSel'].includes(el.id)) return;
+  el.addEventListener('input', draw);
+});
+['evTOR','evSVR','evFFW'].forEach(id => $(id).addEventListener('change', loadAlerts));
+$('states').addEventListener('change', loadAlerts);
+$('refresh').onclick = loadAlerts;
+$('warnSel').onchange = () => { sel = alerts[+$('warnSel').value] || null; tab = 'all'; pick(); };
+$('dl').onclick = () => {
+  cv.toBlob(b => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    a.download = 'storm-path-' + (sel ? sel.properties.event.replace(/\W+/g,'-').toLowerCase() : 'none') + '-' + Date.now() + '.png';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+};
+const status = t => { $('status').textContent = t; };
+
+/* ---------- NWS ---------- */
+async function loadAlerts() {
+  const events = Object.entries(EV).filter(([, v]) => $('ev'+v.key).checked).map(([n]) => n);
+  if (!events.length) { alerts = []; fillSel(); return; }
+  const p = new URLSearchParams({status:'actual', message_type:'alert,update', event: events.join(',')});
+  const st = $('states').value.replace(/\s/g,'').toUpperCase();
+  if (st) p.set('area', st);
+  status('Loading warnings…');
+  try {
+    const r = await fetch('https://api.weather.gov/alerts/active?' + p, {headers:{Accept:'application/geo+json'}});
+    if (!r.ok) throw new Error('NWS ' + r.status);
+    const j = await r.json();
+    alerts = (j.features || []).filter(f => f.geometry && /Polygon/.test(f.geometry.type))
+      .sort((a, b) => (EV[a.properties.event].rank - EV[b.properties.event].rank) ||
+                      (new Date(a.properties.expires) - new Date(b.properties.expires)));
+    status(alerts.length + ' warning(s) with polygons · ' + new Date().toLocaleTimeString());
+  } catch (e) { status('Warning fetch failed: ' + e.message); alerts = alerts || []; }
+  fillSel();
+}
+function fillSel() {
+  const keep = sel && sel.id;
+  $('warnSel').innerHTML = alerts.map((f, i) => {
+    const p = f.properties, exp = new Date(p.expires).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+    return `<option value="${i}">${p.event.replace(' Warning','')} · ${(p.areaDesc||'').slice(0,40)} · ${exp}</option>`;
+  }).join('') || '<option>No active warnings</option>';
+  let i = alerts.findIndex(f => f.id === keep);
+  if (OBS) i = alerts.length ? cycleIdx % alerts.length : -1;
+  if (i < 0) i = alerts.length ? 0 : -1;
+  sel = i >= 0 ? alerts[i] : null;
+  if (i >= 0) $('warnSel').value = i;
+  pick();
+}
+
+/* ---------- geometry helpers ---------- */
+const rings = g => g.type === 'Polygon' ? [g.coordinates[0]] : g.coordinates.map(p => p[0]);
+function bbox(g) {
+  let a = 180, b = 90, c = -180, d = -90;
+  rings(g).forEach(r => r.forEach(([x, y]) => { a = Math.min(a, x); c = Math.max(c, x); b = Math.min(b, y); d = Math.max(d, y); }));
+  return {w:a, s:b, e:c, n:d};
+}
+const wx = lon => (lon + 180) / 360 * 256;
+const wy = lat => { const s = Math.sin(lat * Math.PI / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 256; };
+
+function makeView(g) {
+  const b = bbox(g), pad = 90;
+  const bw = Math.max(wx(b.e) - wx(b.w), 1e-6), bh = Math.max(wy(b.s) - wy(b.n), 1e-6);
+  const s = Math.min((MAPW - 2 * pad) / bw, (H - 2 * pad) / bh);
+  const zf = Math.min(Math.max(Math.log2(s), 3), 15.5);
+  const k = Math.pow(2, zf), cx = (wx(b.w) + wx(b.e)) / 2, cy = (wy(b.n) + wy(b.s)) / 2;
+  return {zf, k, cx, cy, proj: (lon, lat) => [(wx(lon) - cx) * k + MAPW / 2, (wy(lat) - cy) * k + H / 2]};
+}
+
+function parseMotion(f) {
+  const s = ((f.properties.parameters || {}).eventMotionDescription || [])[0];
+  if (!s) return null;
+  const m = s.match(/(\d{1,3})DEG\.\.\.(\d+)KT\.\.\.([\d\s]+)/), t = s.match(/^(\S+?)\.\.\./);
+  if (!m || !t) return null;
+  const n = m[3].trim().split(/\s+/).map(Number);
+  if (n.length < 2) return null;
+  const t0 = new Date(t[1]).getTime();
+  if (isNaN(t0)) return null;
+  return {t0, lat: n[0] / 100, lon: -n[1] / 100, to: (+m[1] + 180) % 360, kmh: +m[2] * 1.852};
+}
+function etaFor(mo, lat, lon) {
+  if (!mo || mo.kmh <= 0) return null;
+  const dx = (lon - mo.lon) * Math.cos(mo.lat * Math.PI / 180) * 111.32, dy = (lat - mo.lat) * 110.57;
+  const b = mo.to * Math.PI / 180, along = dx * Math.sin(b) + dy * Math.cos(b);
+  return Math.max(Date.now(), mo.t0 + along / mo.kmh * 3600e3);
+}
+
+/* ---------- places (Overpass / OpenStreetMap) ---------- */
+const MIRRORS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+function buildQuery(g) {
+  const polys = rings(g).map(r => '"' + r.map(([x, y]) => y.toFixed(5) + ' ' + x.toFixed(5)).join(' ') + '"');
+  const parts = [];
+  polys.forEach(P => {
+    const f = P2 => [
+      `nwr(poly:${P2})[place~"^(city|town|village|hamlet)$"][name];`,
+      `nwr(poly:${P2})[place~"^(neighbourhood|suburb|quarter)$"][name];`,
+      `nwr(poly:${P2})[landuse=residential][name];`,
+      `nwr(poly:${P2})[residential=trailer_park];`,
+      `nwr(poly:${P2})[tourism~"^(caravan_site|camp_site)$"][name];`,
+      `nwr(poly:${P2})[amenity~"^(school|college|university|hospital|nursing_home)$"][name];`,
+      `nwr(poly:${P2})[shop=mall][name];`,
+      `nwr(poly:${P2})[landuse=retail][name];`,
+      `nwr(poly:${P2})[tourism~"^(attraction|museum|theme_park|zoo)$"][name];`,
+      `nwr(poly:${P2})[leisure=stadium][name];`,
+      `nwr(poly:${P2})[aeroway=aerodrome][name];`,
+    ].join('');
+    parts.push(f(P));
+  });
+  return '[out:json][timeout:30];(' + parts.join('') + ');out center tags 900;';
+}
+function classify(t) {
+  const n = t.name || '';
+  if (t.residential === 'trailer_park' || /mobile home|trailer (park|court)|manufactured|\bMHP\b|\bMHC\b|mobile estates|mobile village/i.test(n)) return 'mobile';
+  if (t.tourism === 'caravan_site' || t.tourism === 'camp_site') return 'mobile';
+  if (t.amenity === 'hospital' || t.amenity === 'nursing_home') return 'care';
+  if (/^(school|college|university)$/.test(t.amenity || '')) return 'school';
+  if (t.shop === 'mall' || t.landuse === 'retail') return 'shop';
+  if (/^(city|town|village|hamlet)$/.test(t.place || '')) return 'town';
+  if (/^(neighbourhood|suburb|quarter)$/.test(t.place || '') || t.landuse === 'residential') return 'hood';
+  if (t.tourism || t.leisure || t.aeroway) return 'land';
+  return null;
+}
+async function overpass(q) {
+  let err;
+  for (const u of MIRRORS) {
+    try {
+      const r = await fetch(u, {method:'POST', body:'data=' + encodeURIComponent(q), headers:{'Content-Type':'application/x-www-form-urlencoded'}});
+      if (!r.ok) throw new Error(r.status);
+      return await r.json();
+    } catch (e) { err = e; }
+  }
+  throw err;
+}
+function digest(json, mo) {
+  const out = {}, seen = new Set();
+  (json.elements || []).forEach(el => {
+    const t = el.tags || {}, c = classify(t); if (!c) return;
+    const lat = el.lat ?? (el.center && el.center.lat), lon = el.lon ?? (el.center && el.center.lon);
+    if (lat == null) return;
+    let name = (t.name || '').trim();
+    if (!name) { if (c !== 'mobile') return; name = 'Mobile home park'; }
+    else { const key = c + '|' + name.toLowerCase(); if (seen.has(key)) return; seen.add(key); }
+    (out[c] = out[c] || []).push({name, lat, lon, cat:c, eta: etaFor(mo, lat, lon)});
+  });
+  Object.values(out).forEach(a => a.sort((x, y) => (x.eta ?? 0) - (y.eta ?? 0) || x.name.localeCompare(y.name)));
+  return out;
+}
+
+async function pick() {
+  const my = ++loadSeq;
+  places = {}; draw();
+  if (!sel) { status('No active warnings with polygons'); return; }
+  const id = sel.id + '|' + (sel.properties.sent || '');
+  if (cache[id]) { places = cache[id]; draw(); return; }
+  status('Finding places in the warning polygon…');
+  try {
+    const j = await overpass(buildQuery(sel.geometry));
+    if (my !== loadSeq) return;
+    cache[id] = places = digest(j, parseMotion(sel));
+    const n = Object.values(places).reduce((a, b) => a + b.length, 0);
+    status(n + ' places found · ' + new Date().toLocaleTimeString());
+  } catch (e) { if (my === loadSeq) status('Place lookup failed (' + e.message + '). Try Refresh.'); }
+  if (my === loadSeq) draw();
+}
+
+/* ---------- tiles ---------- */
+const BASE = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/';
+const REF  = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/';
+function tile(url) {
+  if (tileCache[url]) return tileCache[url];
+  const im = new Image(); im.crossOrigin = 'anonymous';
+  const rec = tileCache[url] = {im, ok:false};
+  im.onload = () => { rec.ok = true; schedule(); };
+  im.src = url;
+  return rec;
+}
+let raf = 0;
+const schedule = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
+
+function drawMap(view) {
+  const zi = Math.min(16, Math.round(view.zf)), kk = Math.pow(2, view.zf - zi), ts = 256 * kk;
+  const left = view.cx * Math.pow(2, zi) - (MAPW / 2) / kk, top = view.cy * Math.pow(2, zi) - (H / 2) / kk;
+  const n = Math.pow(2, zi);
+  ctx.fillStyle = '#1c232c'; ctx.fillRect(0, 0, MAPW, H);
+  for (const base of [BASE, REF]) {
+    for (let ty = Math.floor(top / 256); ty <= Math.floor((top + H / kk) / 256); ty++) {
+      for (let tx = Math.floor(left / 256); tx <= Math.floor((left + MAPW / kk) / 256); tx++) {
+        if (ty < 0 || ty >= n) continue;
+        const rec = tile(base + zi + '/' + ty + '/' + (((tx % n) + n) % n));
+        if (rec.ok) ctx.drawImage(rec.im, (tx * 256 - left) * kk, (ty * 256 - top) * kk, ts + 0.6, ts + 0.6);
+      }
+    }
+  }
+}
+
+/* ---------- drawing ---------- */
+const fmtT = ms => new Date(ms).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+const fit = (s, w) => { if (ctx.measureText(s).width <= w) return s; while (s.length > 1 && ctx.measureText(s + '…').width > w) s = s.slice(0, -1); return s + '…'; };
+const rr = (x, y, w, h, r) => { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); };
+
+function titleOf(f) {
+  const p = f.properties, par = p.parameters || {};
+  const txt = (p.description || '') + ' ' + (p.headline || '');
+  const tdt = ((par.tornadoDamageThreat || [])[0] || '').toUpperCase();
+  if (p.event === 'Tornado Warning') {
+    if (tdt === 'CATASTROPHIC' || /TORNADO EMERGENCY/i.test(txt)) return 'Tornado Emergency';
+    if (tdt === 'CONSIDERABLE') return 'PDS Tornado Warning';
+  }
+  if (p.event === 'Flash Flood Warning' && ((par.flashFloodDamageThreat || [])[0] || '').toUpperCase() === 'CATASTROPHIC') return 'Flash Flood Emergency';
+  return p.event;
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  if (!sel) {
+    if (!OBS) { ctx.fillStyle = '#0b121b'; ctx.fillRect(0, 0, W, H); ctx.fillStyle = '#5d7390'; ctx.font = '600 40px Segoe UI'; ctx.textAlign = 'center'; ctx.fillText('No active warnings', W / 2, H / 2); ctx.textAlign = 'left'; }
+    return;
+  }
+  const f = sel, p = f.properties, ev = EV[p.event], col = ev.color, view = makeView(f.geometry), mo = parseMotion(f);
+
+  /* map */
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, MAPW, H); ctx.clip();
+  drawMap(view);
+  // polygon: dim outside, tint inside
+  const path = () => { ctx.beginPath(); rings(f.geometry).forEach(r => { r.forEach(([x, y], i) => { const [px, py] = view.proj(x, y); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }); ctx.closePath(); }); };
+  ctx.fillStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.rect(0, 0, MAPW, H);
+  rings(f.geometry).forEach(r => { r.forEach(([x, y], i) => { const [px, py] = view.proj(x, y); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }); ctx.closePath(); });
+  ctx.fill('evenodd');
+  path(); ctx.fillStyle = col + '2e'; ctx.fill();
+  ctx.shadowColor = col; ctx.shadowBlur = 24; ctx.lineWidth = 6; ctx.strokeStyle = col; ctx.lineJoin = 'round'; path(); ctx.stroke(); ctx.shadowBlur = 0;
+
+  // storm position + heading
+  if (mo) {
+    const [sx, sy] = view.proj(mo.lon, mo.lat);
+    if (sx > 20 && sx < MAPW - 20 && sy > 20 && sy < H - 20) {
+      const b = mo.to * Math.PI / 180, dx = Math.sin(b), dy = -Math.cos(b), L = 130;
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 6; ctx.setLineDash([14, 10]);
+      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + dx * L, sy + dy * L); ctx.stroke(); ctx.setLineDash([]);
+      const ex = sx + dx * L, ey = sy + dy * L, a = 0.5;
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(ex + dx * 22, ey + dy * 22);
+      ctx.lineTo(ex - dx * 6 + dy * 16, ey - dy * 6 - dx * 16); ctx.lineTo(ex - dx * 6 - dy * 16, ey - dy * 6 + dx * 16); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx, sy, 15, 0, 7); ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 5; ctx.strokeStyle = '#fff'; ctx.stroke();
+    }
+  }
+
+  /* choose items */
+  const on = enabledCats(), maxPer = Math.max(1, +$('maxPer').value || 6), showEta = $('showEta').checked && !!mo;
+  const avCats = CATS.filter(c => on.has(c.k) && (places[c.k] || []).length);
+  const single = avCats.length > 1 ? avCats.find(c => c.k === tab) : null;
+  const cats = single ? [single] : avCats;
+  const head = avCats.length > 1 ? 250 : 190, foot = 70, avail = H - head - foot;
+  const fs = single ? 32 : 25, rowH = fs * (single ? 1.75 : 1.6), catH = fs * 1.9 + 16;
+  const counts = Object.fromEntries(cats.map(c => [c.k, single ? places[c.k].length : Math.min(maxPer, places[c.k].length)]));
+  if ($('viewSel').value !== (single ? tab : 'all')) $('viewSel').value = single ? tab : 'all';
+  const used = () => cats.reduce((a, c) => a + catH + counts[c.k] * rowH, 0);
+  while (used() > avail) {
+    let big = null; cats.forEach(c => { if (counts[c.k] > 1 && (!big || counts[c.k] > counts[big.k])) big = c; });
+    if (!big) break; counts[big.k]--;
+  }
+  const items = [];
+  cats.forEach(c => places[c.k].slice(0, counts[c.k]).forEach(x => items.push(x)));
+
+  /* markers + labels (priority order, collision aware) */
+  const boxes = [];
+  const hit = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  items.sort((a, b) => CAT[a.cat].pri - CAT[b.cat].pri);
+  const placed = [];
+  items.forEach(it => {
+    const [x, y] = view.proj(it.lon, it.lat);
+    if (x < 30 || x > MAPW - 30 || y < 30 || y > H - 30) return;
+    placed.push({it, x, y});
+  });
+  placed.forEach(o => boxes.push({x:o.x - 20, y:o.y - 20, w:40, h:40}));
+  ctx.font = '700 22px Segoe UI';
+  const labels = [];
+  placed.forEach(o => {
+    const t = fit(o.it.name, 260), w = ctx.measureText(t).width + 14, h = 30;
+    for (const [dx, dy] of [[24, -15], [-24 - w, -15], [-w / 2, 22], [-w / 2, -52]]) {
+      const b = {x:o.x + dx, y:o.y + dy, w, h};
+      if (b.x < 6 || b.x + w > MAPW - 6 || b.y < 6 || b.y + h > H - 6) continue;
+      if (boxes.some((q, i) => i >= placed.length && hit(q, b))) continue;
+      boxes.push(b); labels.push({b, t}); break;
+    }
+  });
+  placed.forEach(o => {
+    const c = CAT[o.it.cat];
+    ctx.beginPath(); ctx.arc(o.x, o.y, 17, 0, 7); ctx.fillStyle = '#0b121bee'; ctx.fill();
+    ctx.lineWidth = 4; ctx.strokeStyle = c.color; ctx.stroke();
+    ctx.font = '19px "Segoe UI Emoji","Apple Color Emoji",sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff'; ctx.fillText(c.icon, o.x, o.y + 1); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  });
+  labels.forEach(({b, t}) => {
+    ctx.fillStyle = '#0b121bd9'; rr(b.x, b.y, b.w, b.h, 7); ctx.fill();
+    ctx.font = '700 22px Segoe UI'; ctx.fillStyle = '#fff'; ctx.fillText(t, b.x + 7, b.y + 22);
+  });
+  ctx.font = '12px Segoe UI'; ctx.fillStyle = '#ffffffaa'; ctx.fillText('Map © Esri · © OpenStreetMap contributors · NWS', 12, H - 10);
+  ctx.restore();
+
+  /* side panel */
+  ctx.fillStyle = '#0d1520'; ctx.fillRect(MAPW, 0, PW, H);
+  ctx.fillStyle = col; ctx.fillRect(MAPW, 0, PW, 150); ctx.fillRect(MAPW - 6, 0, 6, H);
+  const title = ($('titleOv').value || titleOf(f)).toUpperCase();
+  ctx.fillStyle = (p.event === 'Severe Thunderstorm Warning' || p.event === 'Flash Flood Warning') ? '#101820' : '#fff';
+  let tf = 50; ctx.font = `800 ${tf}px Segoe UI`;
+  while (ctx.measureText(title).width > PW - 70 && tf > 26) { tf -= 2; ctx.font = `800 ${tf}px Segoe UI`; }
+  ctx.fillText(title, MAPW + 36, 70);
+  ctx.font = '600 30px Segoe UI'; ctx.fillText('Until ' + fmtT(new Date(p.expires)), MAPW + 36, 118);
+  const spd = mo ? ` · ${Math.round(mo.kmh / 1.852 * 1.15078)} mph` : '';
+  if (spd) { ctx.font = '600 30px Segoe UI'; ctx.textAlign = 'right'; ctx.fillText(spd.slice(3), W - 36, 118); ctx.textAlign = 'left'; }
+
+  pillRects = [];
+  if (avCats.length > 1) {
+    let px = MAPW + 36;
+    [{k:'all', icon:'', label:'ALL', color:'#ffffff'}, ...avCats].forEach(c => {
+      const w = c.k === 'all' ? 84 : 62, act = (c.k === 'all') ? !single : (single && single.k === c.k);
+      ctx.fillStyle = act ? c.color : '#1b2940'; rr(px, 170, w, 52, 14); ctx.fill();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      if (c.k === 'all') { ctx.font = '800 24px Segoe UI'; ctx.fillStyle = act ? '#0d1520' : '#9fb4cc'; ctx.fillText('ALL', px + w / 2, 197); }
+      else { ctx.font = '26px "Segoe UI Emoji","Apple Color Emoji",sans-serif'; ctx.fillStyle = '#fff'; ctx.fillText(c.icon, px + w / 2, 198); }
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      pillRects.push({k:c.k, x:px, y:170, w, h:52}); px += w + 10;
+    });
+  }
+  let y = head;
+  if (!cats.length) {
+    ctx.fillStyle = '#5d7390'; ctx.font = '600 28px Segoe UI';
+    ctx.fillText(Object.keys(places).length ? 'Nothing named in path' : 'Finding places…', MAPW + 36, y + 40);
+  }
+  cats.forEach(c => {
+    ctx.font = '30px "Segoe UI Emoji","Apple Color Emoji",sans-serif'; ctx.fillStyle = '#fff'; ctx.fillText(c.icon, MAPW + 32, y + 32);
+    ctx.font = `800 ${fs + 2}px Segoe UI`; ctx.fillStyle = c.color; ctx.fillText(c.label.toUpperCase(), MAPW + 80, y + 31);
+    const tot = places[c.k].length; ctx.textAlign = 'right'; ctx.fillText(String(tot), W - 36, y + 31); ctx.textAlign = 'left';
+    ctx.fillStyle = c.color + '55'; ctx.fillRect(MAPW + 32, y + 42, PW - 68, 2);
+    y += catH;
+    places[c.k].slice(0, counts[c.k]).forEach(it => {
+      ctx.font = `600 ${fs}px Segoe UI`; ctx.fillStyle = '#e8eef6';
+      const eta = showEta && it.eta ? (it.eta - Date.now() < 120e3 ? 'Now' : fmtT(it.eta)) : '';
+      const ew = eta ? ctx.measureText(eta).width + 14 : 0;
+      ctx.fillText(fit(it.name, PW - 90 - ew), MAPW + 44, y + fs);
+      if (eta) { ctx.fillStyle = '#9fb4cc'; ctx.textAlign = 'right'; ctx.fillText(eta, W - 36, y + fs); ctx.textAlign = 'left'; }
+      y += rowH;
+    });
+  });
+  ctx.font = '600 20px Segoe UI'; ctx.fillStyle = '#5d7390';
+  ctx.fillText(new Date().toLocaleDateString([], {weekday:'short', month:'short', day:'numeric', year:'numeric'}) + ' · ' + new Date().toLocaleTimeString([], {hour:'numeric', minute:'2-digit'}), MAPW + 36, H - 28);
+}
+
+/* ---------- start ---------- */
+(async function init() {
+  await loadAlerts();
+  setInterval(loadAlerts, 60000);
+  setInterval(draw, 30000);
+  if (OBS) {
+    const sec = Math.max(4, +(Q.get('cycle') || 10)); let ti = 0;
+    setInterval(() => {
+      const on = enabledCats(), keys = CATS.filter(c => on.has(c.k) && (places[c.k] || []).length).map(c => c.k);
+      const seq = (Q.get('tabs') === '0' || keys.length < 2) ? ['all'] : ['all', ...keys];
+      if (++ti >= seq.length) {
+        ti = 0; tab = 'all';
+        if (alerts.length > 1) { cycleIdx++; sel = alerts[cycleIdx % alerts.length]; $('warnSel').value = cycleIdx % alerts.length; pick(); } else draw();
+      } else { tab = seq[ti]; draw(); }
+    }, sec * 1000);
+  }
+})();
+</script>
+</body>
+</html>
