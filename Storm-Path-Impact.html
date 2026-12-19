@@ -43,7 +43,7 @@
     <select id="viewSel"></select>
     <label>Show on graphic</label>
     <div id="catChecks"></div>
-    <div class="chk"><input type="checkbox" id="showEta" checked><span>Arrival times (needs storm motion)</span></div>
+    <div class="chk"><input type="checkbox" id="showEta" checked><span>Show arrival times (ETA)</span></div>
     <label>Max names per category</label>
     <input type="number" id="maxPer" value="6" min="1" max="15">
     <label>Title override</label>
@@ -58,7 +58,7 @@
 <script>
 /* Storm Path Impact — places in the path of an NWS warning.
    Data: NWS api.weather.gov (warning polygons) + OpenStreetMap via Overpass (places). Keyless Esri basemap.
-   OBS: add ?obs=1 (cycles warnings, transparent when none). Optional: &states=VA,NC &events=TOR,SVR,FFW &cycle=15 &max=6 */
+   OBS: add ?obs=1 (cycles warnings, transparent when none). Optional: &states=VA,NC &events=TOR,SVR,FFW &cycle=10 &max=6 &eta=0 (hide arrival times) &tabs=0 */
 const Q = new URLSearchParams(location.search);
 const OBS = Q.get('obs') === '1';
 if (OBS) document.body.classList.add('obs');
@@ -91,6 +91,7 @@ $('catChecks').innerHTML = CATS.map(c =>
   `<div class="chk"><input type="checkbox" data-cat="${c.k}" checked><span>${c.icon} ${c.label}</span></div>`).join('');
 if (Q.get('states')) $('states').value = Q.get('states');
 if (Q.get('max')) $('maxPer').value = Q.get('max');
+if (Q.get('eta') === '0') $('showEta').checked = false;
 if (Q.get('events')) {
   const e = Q.get('events').toUpperCase().split(',');
   ['TOR','SVR','FFW'].forEach(k => $('ev'+k).checked = e.includes(k));
