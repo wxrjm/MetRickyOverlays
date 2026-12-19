@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Closest VDOT Camera — Control Page</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Poppins:wght@600;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1424;color:#fff;font:600 18px 'Barlow Semi Condensed',Arial,sans-serif;display:grid;grid-template-columns:460px 1fr;height:100vh}
+aside{padding:18px;overflow:auto;border-right:2px solid #22345a;background:#0e1b32}
+h1{margin:0 0 4px;font:800 20px 'Poppins',sans-serif;color:#58aaff;letter-spacing:1px}
+.sub{color:#8fa0c0;font-size:15px;margin-bottom:14px}
+h2{margin:18px 0 8px;font:800 14px 'Poppins',sans-serif;letter-spacing:1.5px;color:#aebcd8}
+.w{display:block;width:100%;text-align:left;margin:6px 0;padding:10px 12px;border-radius:10px;border:2px solid #3a4a68;background:#16233d;color:#fff;font:inherit;cursor:pointer}
+.w small{display:block;color:#aebcd8;font-weight:500;font-size:15px}
+.w.sel{border-color:#58aaff;background:#1d3764}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0}
+.row input[type=number]{width:90px;padding:6px 8px;border-radius:8px;border:2px solid #3a4a68;background:#16233d;color:#fff;font:inherit}
+.row input[type=checkbox]{width:22px;height:22px}
+#url{width:100%;height:120px;padding:10px;border-radius:10px;border:2px solid #3a4a68;background:#08101e;color:#cfe0ff;font:500 14px Consolas,monospace;resize:vertical}
+button.go{padding:10px 18px;border-radius:10px;border:0;background:#58aaff;color:#06121f;font:800 16px 'Poppins',sans-serif;cursor:pointer;margin-top:8px}
+.note{color:#8fa0c0;font-size:14px;margin-top:10px;line-height:1.3}
+main{display:flex;align-items:center;justify-content:center;background:#05090f;padding:16px;min-width:0}
+#frameWrap{width:100%;aspect-ratio:16/9;max-height:100%;position:relative;border:2px solid #22345a;background:repeating-conic-gradient(#10172a 0 25%,#0b1120 0 50%) 0 0/24px 24px}
+iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+</style>
+</head>
+<body>
+<aside>
+  <h1>CLOSEST VDOT CAMERA</h1>
+  <div class="sub">Pick your options here. OBS only gets the graphic, through the URL at the bottom.</div>
+
+  <h2>WARNING</h2>
+  <div id="wlist"></div>
+
+  <h2>OPTIONS</h2>
+  <div class="row"><span>Seconds per camera</span><input type="number" id="secs" min="5" value="15"></div>
+  <div class="row"><span>Cameras per warning</span><input type="number" id="cams" min="1" max="6" value="2"></div>
+  <div class="row"><span>Max camera distance (mi)</span><input type="number" id="maxmi" min="1" value="15"></div>
+  <div class="row"><span>Radar on mini map</span><input type="checkbox" id="radar" checked></div>
+  <div class="row"><span>Test mode (sample warnings)</span><input type="checkbox" id="test"></div>
+
+  <h2>OVERLAY FILE ADDRESS</h2>
+  <input id="base" style="width:100%;padding:8px;border-radius:8px;border:2px solid #3a4a68;background:#16233d;color:#fff;font:500 14px Consolas,monospace">
+
+  <h2>URL FOR OBS BROWSER SOURCE</h2>
+  <textarea id="url" readonly></textarea>
+  <button class="go" id="copy">COPY URL</button>
+  <div class="note">In OBS: add a Browser Source, <b>uncheck "Local file"</b>, paste this URL, size 1920 × 1080. A locked warning goes transparent when it expires; choose Auto to rotate through every active warning.</div>
+</aside>
+<main><div id="frameWrap"><iframe id="pv"></iframe></div></main>
+<script>
+const HR_FIPS=new Set(['51550','51620','51650','51700','51710','51735','51740','51800','51810','51830','51073','51093','51095','51115','51181','51199','51175','37053','37029','37139','37143','37041','37073','37091','37015','37131','37055','37177','37187','37095']);
+const $=id=>document.getElementById(id);
+let warning='',alerts=[];
+$('base').value=new URL('Closest-VDOT-Camera-OBS-Layer.html',location.href).href;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function fmt(d){return new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'numeric',minute:'2-digit'}).format(d)}
+function url(){
+  const p=new URLSearchParams();
+  if(warning&&!$('test').checked)p.set('warning',warning);
+  if(+$('secs').value!==15)p.set('secs',$('secs').value);
+  if(+$('cams').value!==2)p.set('cams',$('cams').value);
+  if(+$('maxmi').value!==15)p.set('maxmi',$('maxmi').value);
+  if(!$('radar').checked)p.set('radar','0');
+  if($('test').checked)p.set('test','1');
+  const q=p.toString();return $('base').value+(q?'?'+q:'');
+}
+let last='';
+function update(){const u=url();$('url').value=u;if(u!==last){last=u;$('pv').src=u}}
+function drawList(){
+  const items=alerts.map(a=>`<button class="w${warning===a.id?' sel':''}" data-id="${esc(a.id)}"><b style="color:${a.event==='Tornado Warning'?'#ff6b6b':'#ffb84d'}">${esc(a.event)}</b> — until ${esc(fmt(new Date(a.ends)))}<small>${esc(a.areas)}</small></button>`).join('');
+  $('wlist').innerHTML=`<button class="w${warning?'':' sel'}" data-id="">Auto — rotate through all warnings</button>`+(items||'<div class="note">No active Hampton Roads warnings right now. Use Test mode to preview.</div>');
+}
+$('wlist').addEventListener('click',e=>{const b=e.target.closest('.w');if(!b)return;warning=b.dataset.id;drawList();update()});
+document.querySelectorAll('aside input').forEach(i=>i.addEventListener('input',update));
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('url').value)}catch(e){$('url').select();document.execCommand('copy')}$('copy').textContent='COPIED';setTimeout(()=>$('copy').textContent='COPY URL',1500)};
+async function load(){
+  try{
+    const r=await fetch('https://api.weather.gov/alerts/active?status=actual&message_type=alert,update&event=Tornado%20Warning,Severe%20Thunderstorm%20Warning&area=VA,NC',{headers:{Accept:'application/geo+json'}});
+    const j=await r.json();const now=Date.now();
+    alerts=(j.features||[]).map(f=>f.properties).filter(p=>(p.geocode&&p.geocode.SAME||[]).some(x=>HR_FIPS.has(String(x).slice(-5)))&&(!p.ends&&!p.expires||new Date(p.ends||p.expires)>now))
+      .map(p=>({id:p.id,event:p.event,ends:p.ends||p.expires,areas:(p.areaDesc||'').split(/;\s*/).map(x=>x.replace(/,\s*[A-Z]{2}$/,'')).join(', ')}));
+    if(warning&&!alerts.some(a=>a.id===warning))warning='';
+  }catch(e){}
+  drawList();update();
+}
+load();setInterval(load,60000);
+</script>
+</body>
+</html>
