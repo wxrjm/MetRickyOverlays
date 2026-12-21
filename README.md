@@ -17,6 +17,8 @@ OBS browser-source overlays for Meteorologist Ricky Matthews (Hampton Roads, VA)
 | `Radar-Camera-OBS-Layer.html` | Large see-through radar box with a camera box bottom right (radar width and camera size via the menu sliders, or `?rw=1440&cam=480`). Source order: layer, camera, radar |
 | `Radar-Side-Camera-OBS-Layer.html` | See-through radar box with the camera box beside it on the right (`?cam=480`, `?pos=bottom`, `middle` or `top`) |
 | `Stream-Standby-OBS-Layer.html` | Stream standby screen with looping radar sweep and logo; works offline. `?title=Starting%20Soon` changes the headline (default Stand By) |
+| `Starting-Soon-OBS-Layer.html` | Same as the standby screen with a Starting Soon headline |
+| `Radar-Loop-OBS-Layer.html` | Looping radar sweep with logo and Meteorologist Ricky Matthews only |
 | `Dominion-Outage-Map-Banner.png` | Outage map banner image |
 
 Box layers: put video sources **below** the layer. Move the mouse and click the gear for options (top bar on/off, names, layout, ticker height), then **Copy OBS URL**.
