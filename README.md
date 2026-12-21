@@ -13,6 +13,7 @@ OBS browser-source overlays for Meteorologist Ricky Matthews (Hampton Roads, VA)
 | `One-Box-OBS-Layer.html` | 1 large see-through video box (`?shape=wide` or `full`) |
 | `Double-Box-OBS-Layer.html` | 2 see-through video boxes (`?shape=tall` or `wide`) |
 | `Three-Box-OBS-Layer.html` | 3 see-through video boxes (`?style=feature` or `equal`) |
+| `Quad-Box-OBS-Layer.html` | 4 see-through video boxes in a 2x2 grid (`?shape=wide` or `full`) |
 | `Dominion-Outage-Map-Banner.png` | Outage map banner image |
 
 Box layers: put video sources **below** the layer. Move the mouse and click the gear for options (top bar on/off, names, layout, ticker height), then **Copy OBS URL**.
