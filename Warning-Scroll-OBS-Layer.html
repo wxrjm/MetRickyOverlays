@@ -59,7 +59,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 const Q=new URLSearchParams(location.search);
 const ST_Q=(Q.get('states')||'').toUpperCase().split(',').map(s=>s.trim()).filter(Boolean);
 /* Hampton Roads + NE NC localities (FIPS) — default filter */
-const HR_FIPS=new Set(['51550','51620','51650','51700','51710','51735','51740','51800','51810','51830','51073','51093','51095','51115','51181','51199','51175',
+const HR_FIPS=new Set(['51550','51620','51650','51700','51710','51735','51740','51800','51810','51830','51073','51093','51095','51115','51181','51199','51175','51119','51183',
   /* NE North Carolina: Currituck, Camden, Pasquotank, Perquimans, Chowan, Gates, Hertford, Bertie, Northampton, Dare, Tyrrell, Washington, Hyde */
   '37053','37029','37139','37143','37041','37073','37091','37015','37131','37055','37177','37187','37095']);
 const CFG={
